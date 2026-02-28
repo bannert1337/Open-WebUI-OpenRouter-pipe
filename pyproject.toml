@@ -50,3 +50,9 @@ open_webui_openrouter_pipe = ["py.typed"]
 
 [tool.setuptools.exclude-package-data]
 "*" = ["pytest_bootstrap.py"]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.408",
+    "ruff>=0.15.4",
+]

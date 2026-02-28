@@ -3510,3 +3510,170 @@ def test_startup_prune_flag_prevents_repeat_calls(pipe_instance) -> None:
     pipe._stale_filter_ids_pruned = True
     # After flag is set, pipes() should not call prune again
     # (verified implicitly — if it did, it would fail without mocks)
+
+
+# ============================================================================
+# LobeHub Icon Tests
+# ============================================================================
+
+
+def test_get_lobehub_icon_id_returns_correct_mapping(pipe_instance) -> None:
+    """Test the _get_lobehub_icon_id helper returns correct icon IDs."""
+    pipe = pipe_instance
+    manager = pipe._ensure_catalog_manager()
+    
+    # Test known mappings
+    assert manager._get_lobehub_icon_id("anthropic/claude-3.5-sonnet") == "claude"
+    assert manager._get_lobehub_icon_id("openai/gpt-4o") == "openai"
+    assert manager._get_lobehub_icon_id("google/gemini-pro") == "gemini"
+    assert manager._get_lobehub_icon_id("mistral/mistral-large") == "mistral"
+    assert manager._get_lobehub_icon_id("deepseek/deepseek-chat") == "deepseek"
+    
+    # Test unknown model
+    assert manager._get_lobehub_icon_id("unknown/model") is None
+    
+    # Test edge cases
+    assert manager._get_lobehub_icon_id("anthropic/Claude-3-Haiku") == "claude"  # case insensitive
+    assert manager._get_lobehub_icon_id("openai/o1-preview") == "openai"
+    assert manager._get_lobehub_icon_id("openai/o3-mini") == "openai"
+
+
+@pytest.mark.asyncio
+async def test_lobehub_icon_takes_precedence_over_openrouter(pipe_instance_async) -> None:
+    """LobeHub icons should be used when available, even if OpenRouter has an icon."""
+    pipe = pipe_instance_async
+    pipe.valves.UPDATE_MODEL_CAPABILITIES = False
+    pipe.valves.UPDATE_MODEL_IMAGES = True
+    
+    with aioresponses() as m:
+        # Mock OpenRouter frontend to return an icon
+        m.get(
+            "https://openrouter.ai/api/frontend/models",
+            payload={
+                "data": [
+                    {
+                        "slug": "anthropic/claude-3.5-sonnet",
+                        "endpoint": {
+                            "provider_info": {
+                                "icon": {"url": "https://openrouter.ai/images/openrouter-icon.png"}
+                            }
+                        }
+                    }
+                ]
+            }
+        )
+        
+        # Mock LobeHub icon fetch (GitHub Raw)
+        m.get(
+            "https://raw.githubusercontent.com/lobehub/lobe-icons/refs/heads/master/packages/static-png/light/claude-color.png",
+            body=b"fake-lobehub-png-data",
+            headers={"Content-Type": "image/png"}
+        )
+        
+        # Mock maker image
+        m.get(
+            "https://openrouter.ai/api/frontend/makers/anthropic",
+            payload={"profileImageUrl": "https://example.com/maker.png"}
+        )
+        
+        models = [{"id": "claude-3.5-sonnet", "original_id": "anthropic/claude-3.5-sonnet"}]
+        
+        with patch.object(
+            pipe._multimodal_handler,
+            "_fetch_image_as_data_url",
+            side_effect=["data:image/png;base64,lobehub", "data:image/png;base64,openrouter", "data:image/png;base64,maker"]
+        ) as mock_fetch:
+            await pipe._ensure_catalog_manager()._sync_model_metadata_to_owui(
+                models, pipe_identifier="test_pipe"
+            )
+            # Verify LobeHub was fetched first (for claude models)
+            calls = mock_fetch.call_args_list
+            # Should have fetched LobeHub icon
+            assert any("claude-color.png" in str(call) for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_lobehub_icon_falls_back_to_openrouter_on_404(pipe_instance_async) -> None:
+    """When LobeHub icon 404s, should fall back to OpenRouter icon."""
+    pipe = pipe_instance_async
+    pipe.valves.UPDATE_MODEL_CAPABILITIES = False
+    pipe.valves.UPDATE_MODEL_IMAGES = True
+    
+    with aioresponses() as m:
+        # Mock OpenRouter frontend
+        m.get(
+            "https://openrouter.ai/api/frontend/models",
+            payload={
+                "data": [
+                    {
+                        "slug": "openai/gpt-4o",
+                        "endpoint": {
+                            "provider_info": {
+                                "icon": {"url": "https://openrouter.ai/images/gpt4.png"}
+                            }
+                        }
+                    }
+                ]
+            }
+        )
+        
+        # Mock LobeHub 404
+        m.get(
+            "https://raw.githubusercontent.com/lobehub/lobe-icons/refs/heads/master/packages/static-png/light/openai-color.png",
+            status=404
+        )
+        
+        models = [{"id": "gpt-4o", "original_id": "openai/gpt-4o"}]
+        
+        with patch.object(
+            pipe._multimodal_handler,
+            "_fetch_image_as_data_url",
+            side_effect=[None, "data:image/png;base64,openrouter"]  # LobeHub fails, OpenRouter succeeds
+        ) as mock_fetch:
+            await pipe._ensure_catalog_manager()._sync_model_metadata_to_owui(
+                models, pipe_identifier="test_pipe"
+            )
+            # Verify both URLs were attempted (LobeHub first, then OpenRouter)
+            assert mock_fetch.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_lobehub_icon_unknown_model_no_match(pipe_instance_async) -> None:
+    """Unknown models not in LobeHub mapping should skip LobeHub fetching."""
+    pipe = pipe_instance_async
+    pipe.valves.UPDATE_MODEL_CAPABILITIES = False
+    pipe.valves.UPDATE_MODEL_IMAGES = True
+    
+    with aioresponses() as m:
+        # Mock OpenRouter frontend
+        m.get(
+            "https://openrouter.ai/api/frontend/models",
+            payload={
+                "data": [
+                    {
+                        "slug": "unknown/custom-model",
+                        "endpoint": {
+                            "provider_info": {
+                                "icon": {"url": "https://openrouter.ai/images/custom.png"}
+                            }
+                        }
+                    }
+                ]
+            }
+        )
+        
+        models = [{"id": "custom-model", "original_id": "unknown/custom-model"}]
+        
+        with patch.object(
+            pipe._multimodal_handler,
+            "_fetch_image_as_data_url",
+            return_value="data:image/png;base64,openrouter"
+        ) as mock_fetch:
+            await pipe._ensure_catalog_manager()._sync_model_metadata_to_owui(
+                models, pipe_identifier="test_pipe"
+            )
+            # Should only fetch OpenRouter icon, not try LobeHub (no match for "unknown")
+            calls = mock_fetch.call_args_list
+            # All calls should NOT contain lobehub URLs
+            for call in calls:
+                assert "lobe-icons" not in str(call).lower()

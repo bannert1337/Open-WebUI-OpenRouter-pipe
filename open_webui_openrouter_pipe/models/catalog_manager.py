@@ -39,9 +39,36 @@ from .registry import OpenRouterModelRegistry, ModelFamily
 if TYPE_CHECKING:
     from ..pipe import Pipe
 
+_LOBEHUB_RAW_BASE_URL = "https://raw.githubusercontent.com/lobehub/lobe-icons/refs/heads/master/packages/static-png/light"
 
 class ModelCatalogManager:
     """Manages model metadata synchronization from OpenRouter to Open WebUI."""
+    # LobeHub icon mapping for model families
+    _LOBEHUB_ICON_MAP: dict[str, str] = {
+        # Specific model families (order matters - specific before generic)
+        "claude": "claude",
+        "gpt-4": "openai",
+        "gpt-3": "openai",
+        "o1": "openai",
+        "o3": "openai",
+        "gemini": "gemini",
+        "qwen": "qwen",
+        "mistral": "mistral",
+        "mixtral": "mistral",
+        "deepseek": "deepseek",
+        "cohere": "cohere",
+        "command": "cohere",
+        "llama": "meta",
+        "perplexity": "perplexity",
+        "sonar": "perplexity",
+        "dall-e": "dalle",
+        "midjourney": "midjourney",
+        "grok": "xai",
+        "gemma": "gemma",
+        "dolphin": "dolphin",
+        "yi": "yi",
+    }
+
 
     def __init__(
         self,
@@ -81,6 +108,51 @@ class ModelCatalogManager:
         for the background sync task. The map is populated by _sync_model_metadata_to_owui().
         """
         return self._cached_provider_map
+    async def _fetch_icon_data(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        original_id: str,
+        semaphore: asyncio.Semaphore,
+    ) -> tuple[str, str | None]:
+        """Fetch icon data URL with semaphore-controlled concurrency.
+        
+        Args:
+            session: aiohttp client session
+            url: URL to fetch
+            original_id: Original model ID for result pairing
+            semaphore: Concurrency control semaphore
+            
+        Returns:
+            Tuple of (original_id, data_url or None)
+        """
+        async with semaphore:
+            try:
+                data_url = await self._pipe._multimodal_handler._fetch_image_as_data_url(
+                    session, url
+                )
+                return original_id, data_url
+            except Exception:
+                return original_id, None
+    def _get_lobehub_icon_id(self, original_id: str) -> str | None:
+        """Resolve model ID to a LobeHub icon identifier.
+
+        Args:
+            original_id: Full model ID (e.g., "anthropic/claude-3-5-sonnet")
+
+        Returns:
+            LobeHub icon identifier or None if no match
+        """
+        # Extract model name part (after /)
+        model_name = original_id.split("/")[-1].lower()
+
+        # Iterate through mapping keys in order (specific first)
+        for key, icon_id in self._LOBEHUB_ICON_MAP.items():
+            if key in model_name:
+                return icon_id
+
+        return None
+
 
     @staticmethod
     def _model_form_supports_access_control(model_form_cls: Any) -> bool:
@@ -700,6 +772,8 @@ class ModelCatalogManager:
 
             icon_data_mapping: dict[str, str] = {}
             maker_data_mapping: dict[str, str] = {}
+            lobehub_data_mapping: dict[str, str] = {}
+            maker_data_mapping: dict[str, str] = {}
             if valves.UPDATE_MODEL_IMAGES:
                 slug_to_icon_url: dict[str, str] = {}
                 for model in models:
@@ -738,6 +812,31 @@ class ModelCatalogManager:
                         for maker, url in maker_to_image_url.items()
                         if url_to_data.get(url)
                     }
+                # Build LobeHub icon mapping (takes precedence over OpenRouter icons)
+                if valves.UPDATE_MODEL_IMAGES:
+                    semaphore = asyncio.Semaphore(10)
+                    lobehub_tasks: list[asyncio.Task[tuple[str, str | None]]] = []
+                    for model in models:
+                        original_id = model.get("original_id")
+                        if isinstance(original_id, str) and original_id:
+                            icon_id = self._get_lobehub_icon_id(original_id)
+                            if icon_id:
+                                lobehub_url = f"{_LOBEHUB_RAW_BASE_URL}/{icon_id}-color.png"
+                                lobehub_tasks.append(
+                                    asyncio.create_task(
+                                        self._fetch_icon_data(
+                                            session, lobehub_url, original_id, semaphore
+                                        )
+                                    )
+                                )
+                    
+                    for task in asyncio.as_completed(lobehub_tasks):
+                        try:
+                            original_id, data_url = await task
+                            if data_url:
+                                lobehub_data_mapping[original_id] = data_url
+                        except Exception as exc:
+                            self.logger.debug("LobeHub icon fetch failed: %s", exc)
 
             # DB writes are performed via OWUI helper functions in a threadpool.
             semaphore = asyncio.Semaphore(10)
@@ -909,7 +1008,10 @@ class ModelCatalogManager:
                 if valves.UPDATE_MODEL_IMAGES:
                     original_id = model.get("original_id")
                     if isinstance(original_id, str) and original_id:
-                        profile_image_url = icon_data_mapping.get(original_id)
+                        # Priority: LobeHub -> OpenRouter icon -> Maker image
+                        profile_image_url = lobehub_data_mapping.get(original_id)
+                        if not profile_image_url:
+                            profile_image_url = icon_data_mapping.get(original_id)
                         if not profile_image_url:
                             maker_id = original_id.split("/", 1)[0]
                             profile_image_url = maker_data_mapping.get(maker_id)
