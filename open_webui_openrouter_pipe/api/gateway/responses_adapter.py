@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, AsyncGenerator, Dict, Optional
 import aiohttp
 from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt, wait_exponential
 
-from ...core.config import _OPENROUTER_TITLE, _select_openrouter_http_referer
+from ...core.config import _OPENROUTER_TITLE, _OPENROUTER_CATEGORIES, _select_openrouter_http_referer
 from ...core.errors import OpenRouterAPIError, _build_openrouter_api_error
 from ...core.timing_logger import timed, timing_mark
 from ...requests.debug import (
@@ -75,7 +75,8 @@ class ResponsesAdapter:
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
             "Accept": "text/event-stream",
-            "X-Title": _OPENROUTER_TITLE,
+            "X-OpenRouter-Title": _OPENROUTER_TITLE,
+            "X-OpenRouter-Categories": _OPENROUTER_CATEGORIES,
             "HTTP-Referer": _select_openrouter_http_referer(effective_valves),
         }
         self._pipe._maybe_apply_anthropic_beta_headers(
@@ -123,32 +124,25 @@ class ResponsesAdapter:
                                     error_body = await _debug_print_error_response(resp, logger=self.logger)
                                     if breaker_key:
                                         self._pipe._circuit_breaker.record_failure(breaker_key)
-                                    special_statuses = {400, 401, 402, 403, 404, 408, 429}
-                                    if resp.status in special_statuses:
-                                        extra_meta: dict[str, Any] = {}
-                                        retry_after = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
-                                        if retry_after:
-                                            extra_meta["retry_after"] = retry_after
-                                            extra_meta["retry_after_seconds"] = retry_after
-                                        rate_scope = (
-                                            resp.headers.get("X-RateLimit-Scope")
-                                            or resp.headers.get("x-ratelimit-scope")
-                                        )
-                                        if rate_scope:
-                                            extra_meta["rate_limit_type"] = rate_scope
-                                        reason_text = resp.reason or "HTTP error"
-                                        raise _build_openrouter_api_error(
-                                            resp.status,
-                                            reason_text,
-                                            error_body,
-                                            requested_model=request_body.get("model"),
-                                            extra_metadata=extra_meta or None,
-                                        )
-                                    if resp.status < 500:
-                                        raise RuntimeError(
-                                            f"OpenRouter request failed ({resp.status}): {resp.reason}"
-                                        )
-                                resp.raise_for_status()
+                                    extra_meta: dict[str, Any] = {}
+                                    retry_after = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
+                                    if retry_after:
+                                        extra_meta["retry_after"] = retry_after
+                                        extra_meta["retry_after_seconds"] = retry_after
+                                    rate_scope = (
+                                        resp.headers.get("X-RateLimit-Scope")
+                                        or resp.headers.get("x-ratelimit-scope")
+                                    )
+                                    if rate_scope:
+                                        extra_meta["rate_limit_type"] = rate_scope
+                                    reason_text = resp.reason or "HTTP error"
+                                    raise _build_openrouter_api_error(
+                                        resp.status,
+                                        reason_text,
+                                        error_body,
+                                        requested_model=request_body.get("model"),
+                                        extra_metadata=extra_meta or None,
+                                    )
 
                                 chunk_count = 0
                                 first_event_queued = False
@@ -454,7 +448,8 @@ class ResponsesAdapter:
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "X-Title": _OPENROUTER_TITLE,
+            "X-OpenRouter-Title": _OPENROUTER_TITLE,
+            "X-OpenRouter-Categories": _OPENROUTER_CATEGORIES,
             "HTTP-Referer": _select_openrouter_http_referer(effective_valves),
         }
         _debug_print_request(headers, request_params, logger=self.logger)
@@ -477,32 +472,25 @@ class ResponsesAdapter:
                         error_body = await _debug_print_error_response(resp, logger=self.logger)
                         if breaker_key:
                             self._pipe._circuit_breaker.record_failure(breaker_key)
-                        if resp.status < 500:
-                            special_statuses = {400, 401, 402, 403, 404, 408, 429}
-                            if resp.status in special_statuses:
-                                extra_meta: dict[str, Any] = {}
-                                retry_after = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
-                                if retry_after:
-                                    extra_meta["retry_after"] = retry_after
-                                    extra_meta["retry_after_seconds"] = retry_after
-                                rate_scope = (
-                                    resp.headers.get("X-RateLimit-Scope")
-                                    or resp.headers.get("x-ratelimit-scope")
-                                )
-                                if rate_scope:
-                                    extra_meta["rate_limit_type"] = rate_scope
-                                reason_text = resp.reason or "HTTP error"
-                                raise _build_openrouter_api_error(
-                                    resp.status,
-                                    reason_text,
-                                    error_body,
-                                    requested_model=request_params.get("model"),
-                                    extra_metadata=extra_meta or None,
-                                )
-                            raise RuntimeError(
-                                f"OpenRouter request failed ({resp.status}): {resp.reason}"
-                            )
-                    resp.raise_for_status()
+                        extra_meta: dict[str, Any] = {}
+                        retry_after = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
+                        if retry_after:
+                            extra_meta["retry_after"] = retry_after
+                            extra_meta["retry_after_seconds"] = retry_after
+                        rate_scope = (
+                            resp.headers.get("X-RateLimit-Scope")
+                            or resp.headers.get("x-ratelimit-scope")
+                        )
+                        if rate_scope:
+                            extra_meta["rate_limit_type"] = rate_scope
+                        reason_text = resp.reason or "HTTP error"
+                        raise _build_openrouter_api_error(
+                            resp.status,
+                            reason_text,
+                            error_body,
+                            requested_model=request_params.get("model"),
+                            extra_metadata=extra_meta or None,
+                        )
                     payload = await resp.json()
                     _debug_print_response(payload, logger=self.logger)
                     return payload

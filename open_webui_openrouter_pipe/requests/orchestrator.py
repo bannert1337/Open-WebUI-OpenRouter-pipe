@@ -488,6 +488,7 @@ class RequestOrchestrator:
         _sanitize_request_input(self._pipe, responses_body)
         self._pipe._ensure_reasoning_config_manager()._apply_reasoning_preferences(responses_body, valves)
         self._pipe._ensure_reasoning_config_manager()._apply_gemini_thinking_config(responses_body, valves)
+        self._pipe._ensure_reasoning_config_manager()._apply_anthropic_verbosity(responses_body, valves)
         apply_context_transforms(responses_body, auto_context_trimming=valves.AUTO_CONTEXT_TRIMMING)
 
         # Inject provider routing from filter-injected metadata
@@ -621,6 +622,7 @@ class RequestOrchestrator:
                 task_effort = valves.TASK_MODEL_REASONING_EFFORT
                 self._pipe._ensure_reasoning_config_manager()._apply_task_reasoning_preferences(responses_body, task_effort)
                 self._pipe._ensure_reasoning_config_manager()._apply_gemini_thinking_config(responses_body, valves)
+                self._pipe._ensure_reasoning_config_manager()._apply_anthropic_verbosity(responses_body, valves)
 
             result = await self._pipe._ensure_task_model_adapter()._run_task_model_request(
                 responses_body.model_dump(),
@@ -840,13 +842,18 @@ class RequestOrchestrator:
                     and isinstance(api_model_label, str)
                     and _is_anthropic_model_id(api_model_label)
                     and exc.status == 400
-                    and Pipe._input_contains_cache_control(getattr(responses_body, "input", None))
+                    and (
+                        self._pipe._input_contains_cache_control(getattr(responses_body, "input", None))
+                        or self._pipe._input_contains_cache_control(getattr(responses_body, "tools", None))
+                    )
                 ):
                     self.logger.warning(
                         "Prompt caching payload rejected by provider; retrying without cache_control (model=%s).",
                         api_model_label,
                     )
-                    Pipe._strip_cache_control_from_input(responses_body.input)
+                    self._pipe._strip_cache_control_from_input(responses_body.input)
+                    if isinstance(responses_body.tools, list):
+                        self._pipe._strip_cache_control_from_input(responses_body.tools)
                     anthropic_prompt_cache_retry_attempted = True
                     continue
 
@@ -895,6 +902,7 @@ class RequestOrchestrator:
                                 responses_body.reasoning["effort"] = fallback_effort
                                 reasoning_effort_retry_attempted = True
                                 self._pipe._ensure_reasoning_config_manager()._apply_gemini_thinking_config(responses_body, valves)
+                                self._pipe._ensure_reasoning_config_manager()._apply_anthropic_verbosity(responses_body, valves)
                                 continue
 
                 if (

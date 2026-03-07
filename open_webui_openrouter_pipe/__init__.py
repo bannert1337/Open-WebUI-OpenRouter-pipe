@@ -18,7 +18,7 @@ try:
     from importlib.metadata import version as _get_version
     __version__ = _get_version("open-webui-openrouter-pipe")
 except Exception:
-    __version__ = "2.2.9"  # Fallback if not installed as package
+    __version__ = "2.2.11"  # Fallback if not installed as package
 
 # -----------------------------------------------------------------------------
 # Type hints only (no runtime import)
@@ -84,6 +84,7 @@ if TYPE_CHECKING:
         _filter_openrouter_request,
         _strip_disable_model_settings_params,
         _apply_model_fallback_to_payload,
+        _apply_openrouter_trace_to_payload,
     )
     from .models.registry import (
         OpenRouterModelRegistry,
@@ -184,6 +185,7 @@ __all__ = [
     "_filter_openrouter_request",
     "_strip_disable_model_settings_params",
     "_apply_model_fallback_to_payload",
+    "_apply_openrouter_trace_to_payload",
     "_extract_feature_flags",
     "_classify_function_call_artifacts",
     "_render_error_template",
@@ -310,6 +312,7 @@ _LAZY_IMPORTS = {
     "_filter_openrouter_request": (".api.transforms", "_filter_openrouter_request"),
     "_strip_disable_model_settings_params": (".api.transforms", "_strip_disable_model_settings_params"),
     "_apply_model_fallback_to_payload": (".api.transforms", "_apply_model_fallback_to_payload"),
+    "_apply_openrouter_trace_to_payload": (".api.transforms", "_apply_openrouter_trace_to_payload"),
     "_get_disable_param": (".api.transforms", "_get_disable_param"),
     "_model_params_to_dict": (".api.transforms", "_model_params_to_dict"),
 

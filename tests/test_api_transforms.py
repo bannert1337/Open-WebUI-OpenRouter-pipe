@@ -34,6 +34,7 @@ from open_webui_openrouter_pipe.api.transforms import (
     _get_disable_param,
     _sanitize_openrouter_metadata,
     _apply_model_fallback_to_payload,
+    _apply_openrouter_trace_to_payload,
     _apply_disable_native_websearch_to_payload,
     _apply_identifier_valves_to_payload,
     _strip_disable_model_settings_params,
@@ -510,6 +511,16 @@ class TestResponsesPayloadToChatCompletionsPayload:
         assert result["messages"][0]["content"] == "Be helpful"
         assert result["messages"][1]["role"] == "user"
 
+    def test_trace_preserved_in_responses_to_chat(self):
+        """trace should survive responses→chat conversion."""
+        payload = {
+            "model": "gpt-4",
+            "input": [{"type": "message", "role": "user", "content": "Hi"}],
+            "trace": {"trace_id": "abc123", "generation_name": "test"},
+        }
+        result = _responses_payload_to_chat_completions_payload(payload)
+        assert result["trace"] == {"trace_id": "abc123", "generation_name": "test"}
+
 
 # ============================================================================
 # Tool Conversion Tests
@@ -611,6 +622,34 @@ class TestResponsesToolsToChatTools:
         result = _responses_tools_to_chat_tools(tools)
         assert result[0]["function"]["parameters"] == {"type": "object"}
 
+    def test_cache_control_preserved(self):
+        """Test cache_control dict is preserved on the outer tool entry."""
+        tools = [
+            {
+                "type": "function",
+                "name": "get_weather",
+                "parameters": {"type": "object"},
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+        result = _responses_tools_to_chat_tools(tools)
+        assert result[0]["cache_control"] == {"type": "ephemeral"}
+        assert "cache_control" not in result[0]["function"]
+
+    def test_cache_control_absent_when_missing(self):
+        """Test cache_control is not added when not present on source."""
+        tools = [{"type": "function", "name": "tool"}]
+        result = _responses_tools_to_chat_tools(tools)
+        assert "cache_control" not in result[0]
+
+    def test_cache_control_non_dict_ignored(self):
+        """Test non-dict cache_control is not preserved."""
+        tools = [
+            {"type": "function", "name": "tool", "cache_control": "ephemeral"}
+        ]
+        result = _responses_tools_to_chat_tools(tools)
+        assert "cache_control" not in result[0]
+
 
 class TestChatToolsToResponsesTools:
     """Tests for _chat_tools_to_responses_tools()."""
@@ -710,6 +749,38 @@ class TestChatToolsToResponsesTools:
         tools = [{"type": "function", "name": "tool", "description": "   "}]
         result = _chat_tools_to_responses_tools(tools)
         assert "description" not in result[0]
+
+    def test_cache_control_preserved(self):
+        """Test cache_control dict is preserved on the output spec."""
+        tools = [
+            {
+                "type": "function",
+                "function": {"name": "tool", "parameters": {"type": "object"}},
+                "cache_control": {"type": "ephemeral"},
+            }
+        ]
+        result = _chat_tools_to_responses_tools(tools)
+        assert result[0]["cache_control"] == {"type": "ephemeral"}
+
+    def test_cache_control_absent_when_missing(self):
+        """Test cache_control is not added when not present on source."""
+        tools = [
+            {"type": "function", "function": {"name": "tool"}}
+        ]
+        result = _chat_tools_to_responses_tools(tools)
+        assert "cache_control" not in result[0]
+
+    def test_cache_control_non_dict_ignored(self):
+        """Test non-dict cache_control is not preserved."""
+        tools = [
+            {
+                "type": "function",
+                "function": {"name": "tool"},
+                "cache_control": "ephemeral",
+            }
+        ]
+        result = _chat_tools_to_responses_tools(tools)
+        assert "cache_control" not in result[0]
 
 
 # ============================================================================
@@ -1598,6 +1669,152 @@ class TestApplyModelFallbackToPayload:
         payload = {"model": "gpt-4", "model_fallback": ""}
         _apply_model_fallback_to_payload(payload)
         assert "models" not in payload
+
+
+# ============================================================================
+# _apply_openrouter_trace_to_payload Tests
+# ============================================================================
+
+
+class TestApplyOpenrouterTraceToPayload:
+    """Tests for _apply_openrouter_trace_to_payload()."""
+
+    def test_non_dict_is_noop(self):
+        """Non-dict input is silently ignored."""
+        _apply_openrouter_trace_to_payload("not a dict")
+        _apply_openrouter_trace_to_payload(None)
+
+    def test_no_trace_key_is_noop(self):
+        """No changes when openrouter_trace is absent."""
+        payload = {"model": "gpt-4", "messages": []}
+        _apply_openrouter_trace_to_payload(payload)
+        assert "trace" not in payload
+        assert "openrouter_trace" not in payload
+
+    def test_dict_trace_applied(self):
+        """Dict value is popped and written as trace."""
+        payload = {
+            "model": "openai/gpt-4o",
+            "openrouter_trace": {
+                "trace_id": "order_processing_001",
+                "trace_name": "Order Processing Pipeline",
+                "generation_name": "Extract Order Details",
+                "order_id": "ORD-12345",
+                "priority": "high",
+            },
+        }
+        _apply_openrouter_trace_to_payload(payload)
+
+        assert "openrouter_trace" not in payload
+        assert payload["trace"] == {
+            "trace_id": "order_processing_001",
+            "trace_name": "Order Processing Pipeline",
+            "generation_name": "Extract Order Details",
+            "order_id": "ORD-12345",
+            "priority": "high",
+        }
+
+    def test_json_string_auto_parsed(self):
+        """JSON string value is parsed into a dict."""
+        payload = {
+            "model": "gpt-4",
+            "openrouter_trace": '{"trace_name": "My Pipeline", "generation_name": "chat"}',
+        }
+        _apply_openrouter_trace_to_payload(payload)
+
+        assert "openrouter_trace" not in payload
+        assert payload["trace"] == {
+            "trace_name": "My Pipeline",
+            "generation_name": "chat",
+        }
+
+    def test_invalid_json_string_ignored(self):
+        """Invalid JSON string is ignored with no trace written."""
+        payload = {"model": "gpt-4", "openrouter_trace": "not valid json"}
+        _apply_openrouter_trace_to_payload(payload)
+        assert "trace" not in payload
+        assert "openrouter_trace" not in payload
+
+    def test_empty_string_ignored(self):
+        """Empty string value is ignored."""
+        payload = {"model": "gpt-4", "openrouter_trace": ""}
+        _apply_openrouter_trace_to_payload(payload)
+        assert "trace" not in payload
+
+    def test_whitespace_only_string_ignored(self):
+        """Whitespace-only string value is ignored."""
+        payload = {"model": "gpt-4", "openrouter_trace": "   "}
+        _apply_openrouter_trace_to_payload(payload)
+        assert "trace" not in payload
+
+    def test_json_array_string_rejected(self):
+        """JSON array string is rejected (must be an object)."""
+        payload = {"model": "gpt-4", "openrouter_trace": '["a", "b"]'}
+        _apply_openrouter_trace_to_payload(payload)
+        assert "trace" not in payload
+
+    def test_empty_dict_ignored(self):
+        """Empty dict value is ignored."""
+        payload = {"model": "gpt-4", "openrouter_trace": {}}
+        _apply_openrouter_trace_to_payload(payload)
+        assert "trace" not in payload
+
+    def test_non_dict_non_string_ignored(self):
+        """Non-dict, non-string value (e.g. int) is ignored."""
+        payload = {"model": "gpt-4", "openrouter_trace": 42}
+        _apply_openrouter_trace_to_payload(payload)
+        assert "trace" not in payload
+
+    def test_merges_with_existing_trace(self):
+        """Model-level trace merges with existing trace (model-level wins)."""
+        payload = {
+            "model": "gpt-4",
+            "trace": {
+                "trace_id": "existing_trace",
+                "session": "abc123",
+            },
+            "openrouter_trace": {
+                "trace_name": "My Pipeline",
+                "trace_id": "override_trace",
+            },
+        }
+        _apply_openrouter_trace_to_payload(payload)
+
+        assert "openrouter_trace" not in payload
+        assert payload["trace"] == {
+            "trace_id": "override_trace",
+            "trace_name": "My Pipeline",
+            "session": "abc123",
+        }
+
+    def test_none_value_is_noop(self):
+        """Explicit None value is treated as absent."""
+        payload = {"model": "gpt-4", "openrouter_trace": None}
+        _apply_openrouter_trace_to_payload(payload)
+        assert "trace" not in payload
+
+    def test_openrouter_trace_fields_passthrough(self):
+        """All OpenRouter documented trace fields are preserved."""
+        payload = {
+            "model": "gpt-4",
+            "openrouter_trace": {
+                "trace_id": "my-trace-001",
+                "trace_name": "Order Processing Pipeline",
+                "span_name": "validate-order",
+                "generation_name": "Extract Order Details",
+                "parent_span_id": "parent-span-abc",
+                "custom_metadata_key": "custom_value",
+            },
+        }
+        _apply_openrouter_trace_to_payload(payload)
+
+        trace = payload["trace"]
+        assert trace["trace_id"] == "my-trace-001"
+        assert trace["trace_name"] == "Order Processing Pipeline"
+        assert trace["span_name"] == "validate-order"
+        assert trace["generation_name"] == "Extract Order Details"
+        assert trace["parent_span_id"] == "parent-span-abc"
+        assert trace["custom_metadata_key"] == "custom_value"
 
 
 # ============================================================================
@@ -2592,3 +2809,109 @@ def test_filter_openrouter_request_drops_invalid_top_k() -> None:
     payload = {"model": "openai/gpt-5", "input": [], "top_k": "nope"}
     filtered = _filter_openrouter_request(payload)
     assert "top_k" not in filtered
+
+
+def test_filter_openrouter_request_preserves_trace() -> None:
+    """Trace field passes through the Responses API allowlist."""
+    payload = {
+        "model": "openai/gpt-4o",
+        "input": [{"role": "user", "content": "Hi"}],
+        "trace": {"trace_name": "My Pipeline", "generation_name": "chat"},
+    }
+    filtered = _filter_openrouter_request(payload)
+    assert filtered["trace"] == {"trace_name": "My Pipeline", "generation_name": "chat"}
+
+
+def test_filter_openrouter_chat_request_preserves_trace() -> None:
+    """Trace field passes through the Chat Completions API allowlist."""
+    payload = {
+        "model": "openai/gpt-4o",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "trace": {"trace_id": "abc123"},
+    }
+    filtered = _filter_openrouter_chat_request(payload)
+    assert filtered["trace"] == {"trace_id": "abc123"}
+
+
+# ============================================================================
+# Task 4 — Responses allowlist: new OpenRouter Responses-specific fields
+# ============================================================================
+
+
+class TestFilterOpenrouterRequestResponsesExtensions:
+    """Verify all OpenRouter Responses-specific extensions pass through the allowlist."""
+
+    NEW_RESPONSES_FIELDS = {
+        "background": True,
+        "frequency_penalty": 0.5,
+        "image_config": {"quality": "high"},
+        "include": ["usage"],
+        "max_tool_calls": 10,
+        "modalities": ["text"],
+        "presence_penalty": 0.3,
+        "previous_response_id": "resp_abc123",
+        "prompt": "Hello world",
+        "prompt_cache_key": "cache_xyz",
+        "safety_identifier": "safe_001",
+        "service_tier": "auto",
+        "store": False,
+        "top_logprobs": 5,
+    }
+
+    @pytest.mark.parametrize("field,value", list(NEW_RESPONSES_FIELDS.items()))
+    def test_responses_extension_field_passes_through(self, field, value):
+        """Each new Responses-extension field should survive the allowlist filter."""
+        payload = {"model": "openai/gpt-4o", "input": [], field: value}
+        result = _filter_openrouter_request(payload)
+        assert field in result, f"{field!r} was stripped by the allowlist"
+        assert result[field] == value
+
+    def test_all_new_fields_pass_together(self):
+        """All 14 new Responses-extension fields pass through in a single payload."""
+        payload = {"model": "openai/gpt-4o", "input": [], **self.NEW_RESPONSES_FIELDS}
+        result = _filter_openrouter_request(payload)
+        for field, value in self.NEW_RESPONSES_FIELDS.items():
+            assert field in result, f"{field!r} missing after filter"
+            assert result[field] == value
+
+    def test_store_false_preserved(self):
+        """store: false is a privacy signal and must not be stripped."""
+        payload = {"model": "openai/gpt-4o", "input": [], "store": False}
+        result = _filter_openrouter_request(payload)
+        assert result["store"] is False
+
+
+class TestFromCompletionsPreservesStoreAndUser:
+    """Verify store and user survive chat→responses conversion."""
+
+    @pytest.mark.asyncio
+    async def test_store_survives_conversion(self, pipe_instance_async):
+        """store: false should not be dropped during from_completions."""
+        pipe = pipe_instance_async
+        completions = CompletionsBody(
+            model="gpt-4",
+            messages=[{"role": "user", "content": "Hi"}],
+            store=False,
+        )
+        result = await ResponsesBody.from_completions(
+            completions, transformer_context=pipe,
+        )
+        # store is an extra field (not explicitly on ResponsesBody),
+        # but from_completions must no longer drop it.
+        dumped = result.model_dump(exclude_none=True)
+        assert "store" in dumped, "store was dropped during from_completions"
+        assert dumped["store"] is False
+
+    @pytest.mark.asyncio
+    async def test_user_survives_conversion(self, pipe_instance_async):
+        """user should not be dropped during from_completions."""
+        pipe = pipe_instance_async
+        completions = CompletionsBody(
+            model="gpt-4",
+            messages=[{"role": "user", "content": "Hi"}],
+            user="user_abc123",
+        )
+        result = await ResponsesBody.from_completions(
+            completions, transformer_context=pipe,
+        )
+        assert result.user == "user_abc123"

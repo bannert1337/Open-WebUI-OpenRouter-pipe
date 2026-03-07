@@ -29,6 +29,7 @@ LOGGER = logging.getLogger("open_webui_openrouter_pipe")
 # -----------------------------------------------------------------------------
 
 _OPENROUTER_TITLE = "Open WebUI plugin for OpenRouter Responses API"
+_OPENROUTER_CATEGORIES = "general-chat"
 _OPENROUTER_REFERER = "https://github.com/rbb-dev/Open-WebUI-OpenRouter-pipe/"
 _DEFAULT_PIPE_ID = "open_webui_openrouter_pipe"
 _FUNCTION_MODULE_PREFIX = "function_"
@@ -413,15 +414,29 @@ DEFAULT_SERVER_TIMEOUT_TEMPLATE = (
     "{{/if}}\n"
 )
 
-DEFAULT_MAX_FUNCTION_CALL_LOOPS_REACHED_TEMPLATE = (
-    "### 🧰 Tool step limit reached\n\n"
-    "This chat needed more tool rounds than allowed, so it stopped early to prevent infinite loops.\n\n"
-    "{{#if max_function_call_loops}}\n"
-    "**Current limit:** `{max_function_call_loops}`\n"
+DEFAULT_PAYLOAD_TOO_LARGE_TEMPLATE = (
+    "### 📦 Request Too Large\n\n"
+    "The request payload exceeds the size limit accepted by OpenRouter.\n\n"
+    "**Error ID:** `{error_id}`\n"
+    "{{#if openrouter_code}}\n"
+    "**Status:** {openrouter_code}\n"
+    "{{/if}}\n"
+    "{{#if openrouter_message}}\n"
+    "**Details:** {openrouter_message}\n"
+    "{{/if}}\n"
+    "{{#if model_identifier}}\n"
+    "**Model:** `{model_identifier}`\n"
+    "{{/if}}\n"
+    "{{#if timestamp}}\n"
+    "**Time:** {timestamp}\n"
     "{{/if}}\n\n"
-    "**What you can do:**\n"
-    "- Increase the *Max Function Call Loops* valve (e.g. 25-50) and retry\n"
-    "- Simplify the request or reduce tool chaining\n"
+    "**What to do:**\n"
+    "- Shorten your prompt or reduce the conversation history\n"
+    "- Remove or compress large attachments\n"
+    "- Try a model with a larger context window\n"
+    "{{#if support_email}}\n"
+    "\n**Support:** {support_email}\n"
+    "{{/if}}\n"
 )
 
 DEFAULT_MODEL_RESTRICTED_TEMPLATE = (
@@ -959,11 +974,13 @@ class Valves(BaseModel):
     MAX_FUNCTION_CALL_LOOPS: int = Field(
         default=25,
         description=(
-            "Maximum number of full execution cycles (loops) allowed per request. "
-            "Each loop involves the model generating one or more function/tool calls, "
-            "executing all requested functions, and feeding the results back into the model. "
-            "Looping stops when this limit is reached or when the model no longer requests "
-            "additional tool or function calls."
+            "Maximum number of full execution cycles (loops) allowed per request when "
+            "TOOL_EXECUTION_MODE is 'Pipeline'. Each loop involves the model generating "
+            "one or more function/tool calls, executing all requested functions, and feeding "
+            "the results back into the model. When the limit is reached, pending tool calls "
+            "receive stub responses so the model can synthesize a final answer. "
+            "Has no effect when TOOL_EXECUTION_MODE is 'Open-WebUI' (loop control is managed "
+            "by Open WebUI in that mode)."
         )
     )
 
@@ -1211,6 +1228,14 @@ class Valves(BaseModel):
         ),
     )
 
+    PAYLOAD_TOO_LARGE_TEMPLATE: str = Field(
+        default=DEFAULT_PAYLOAD_TOO_LARGE_TEMPLATE,
+        description=(
+            "Markdown template for HTTP 413 errors when the request payload exceeds size limits. Supports {error_id}, {timestamp}, {openrouter_code}, "
+            "{openrouter_message}, {model_identifier}, {support_email}, and other shared context variables."
+        ),
+    )
+
     # Support configuration
     SUPPORT_EMAIL: str = Field(
         default="",
@@ -1269,13 +1294,6 @@ class Valves(BaseModel):
         )
     )
 
-    MAX_FUNCTION_CALL_LOOPS_REACHED_TEMPLATE: str = Field(
-        default=DEFAULT_MAX_FUNCTION_CALL_LOOPS_REACHED_TEMPLATE,
-        description=(
-            "Markdown template emitted when a request reaches MAX_FUNCTION_CALL_LOOPS while the model is still "
-            "requesting additional tool/function calls. Available variables: {max_function_call_loops}."
-        ),
-    )
     MODEL_RESTRICTED_TEMPLATE: str = Field(
         default=DEFAULT_MODEL_RESTRICTED_TEMPLATE,
         description=(
